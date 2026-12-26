@@ -35,7 +35,10 @@ export class YTMusic {
         : { query: normalizedQuery };
 
     const context = (region || language)
-      ? { client: { ...this.context.client, gl: region || this.context.client.gl, hl: language || this.context.client.hl } }
+      ? {
+          client: { ...this.context.client, gl: region || this.context.client.gl, hl: language || this.context.client.hl },
+          user: {},
+        }
       : this.context;
 
     const data = await this.makeRequestWithContext("search", params, context);
@@ -372,8 +375,17 @@ export class YTMusic {
 
         const html = await response.text();
         // ytmusicapi obtains VISITOR_DATA from the ytcfg bootstrap on the home page.
-        const match = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
-        const visitorId = response.ok ? (match?.[1] || null) : null;
+        // Match ytmusicapi's extraction from the ytcfg bootstrap, not arbitrary page text.
+        const configMatch = html.match(/ytcfg\.set\s*\(\s*({.+?})\s*\)\s*;/);
+        let visitorId: string | null = null;
+        if (response.ok && configMatch?.[1]) {
+          try {
+            const config = JSON.parse(configMatch[1]);
+            visitorId = typeof config.VISITOR_DATA === "string" ? config.VISITOR_DATA : null;
+          } catch {
+            visitorId = null;
+          }
+        }
 
         this.visitorIdCache = visitorId;
         // Cache a successful ID for 30 minutes; retry sooner if YouTube omits it.
@@ -451,6 +463,13 @@ export class YTMusic {
         endpoint,
         status: response.status,
         message: String(upstreamMessage).slice(0, 180),
+        errorCode: data?.error?.code ?? null,
+        errorStatus: data?.error?.status ?? null,
+        clientName: context?.client?.clientName ?? null,
+        clientVersion: context?.client?.clientVersion ?? null,
+        region: context?.client?.gl ?? null,
+        language: context?.client?.hl ?? null,
+        hasVisitorId: Boolean(visitorId),
       });
       throw new Error(
         `YouTube Music returned HTTP ${response.status}: ${String(upstreamMessage).slice(0, 180)}`
