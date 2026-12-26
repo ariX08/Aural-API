@@ -13,14 +13,15 @@ export class YTMusic {
       hl: "en",
       gl: "US",
       clientName: "WEB_REMIX",
-      // YouTube Music rotates this client version frequently. Build today's UTC version.
-      clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, "")}.01.00`,
+      // Fallback only. Prefer the live version advertised by YouTube Music bootstrap.
+      clientVersion: "1.20261226.01.00",
     },
     user: {},
   };
   private visitorIdCache: string | null = null;
   private visitorIdExpiresAt = 0;
   private visitorIdPromise: Promise<string | null> | null = null;
+  private clientVersionCache: string | null = null;
 
   // ─── Search ───────────────────────────────────────────────
 
@@ -382,8 +383,24 @@ export class YTMusic {
           try {
             const config = JSON.parse(configMatch[1]);
             visitorId = typeof config.VISITOR_DATA === "string" ? config.VISITOR_DATA : null;
+
+            // Prefer the exact client version published by YouTube Music's own bootstrap.
+            const bootstrapVersion = config.INNERTUBE_CLIENT_VERSION || config.INNERTUBE_CONTEXT?.client?.clientVersion;
+            if (typeof bootstrapVersion === "string" && /^1\.\d{8}\.\d{2}\.\d{2}$/.test(bootstrapVersion)) {
+              this.clientVersionCache = bootstrapVersion;
+            }
           } catch {
             visitorId = null;
+          }
+        }
+
+        // Fallback to YouTube's HTTP Date header, not the Worker's runtime clock.
+        if (!this.clientVersionCache) {
+          const serverDateHeader = response.headers.get("date");
+          const serverTimestamp = serverDateHeader ? Date.parse(serverDateHeader) : Number.NaN;
+          if (Number.isFinite(serverTimestamp)) {
+            const day = new Date(serverTimestamp).toISOString().slice(0, 10).replace(/-/g, "");
+            this.clientVersionCache = "1." + day + ".01.00";
           }
         }
 
@@ -421,6 +438,13 @@ export class YTMusic {
     url.searchParams.set("alt", "json");
 
     const visitorId = await this.getVisitorId();
+    const requestContext = {
+      ...context,
+      client: {
+        ...context.client,
+        clientVersion: this.clientVersionCache || context.client.clientVersion,
+      },
+    };
     const headers: Record<string, string> = {
       "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0",
       "Accept": "*/*",
@@ -434,7 +458,7 @@ export class YTMusic {
     const response = await fetch(url.toString(), {
       method: "POST",
       headers,
-      body: JSON.stringify({ ...params, context }),
+      body: JSON.stringify({ ...params, context: requestContext }),
       signal: AbortSignal.timeout(12_000),
     });
 
@@ -465,10 +489,10 @@ export class YTMusic {
         message: String(upstreamMessage).slice(0, 180),
         errorCode: data?.error?.code ?? null,
         errorStatus: data?.error?.status ?? null,
-        clientName: context?.client?.clientName ?? null,
-        clientVersion: context?.client?.clientVersion ?? null,
-        region: context?.client?.gl ?? null,
-        language: context?.client?.hl ?? null,
+        clientName: requestContext.client?.clientName ?? null,
+        clientVersion: requestContext.client?.clientVersion ?? null,
+        region: requestContext.client?.gl ?? null,
+        language: requestContext.client?.hl ?? null,
         hasVisitorId: Boolean(visitorId),
       });
       throw new Error(
