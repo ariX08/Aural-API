@@ -415,7 +415,7 @@ export class YTMusic {
 
   private extractYtConfig(html: string): Record<string, any> {
     const merged: Record<string, any> = {};
-    const matches = html.matchAll(/ytcfg\\.set\\s*\\(\\s*(\\{[\\s\\S]*?\\})\\s*\\)\\s*;/g);
+    const matches = html.matchAll(/ytcfg\.set\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;/g);
 
     for (const match of matches) {
       try {
@@ -430,9 +430,9 @@ export class YTMusic {
     }
 
     // Some page variants expose the values in serialized config without a ytcfg.set wrapper.
-    const apiKey = html.match(/"INNERTUBE_API_KEY"\\s*:\\s*"([^"]+)"/)?.[1];
-    const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION"\\s*:\\s*"([^"]+)"/)?.[1];
-    const visitorData = html.match(/"VISITOR_DATA"\\s*:\\s*"([^"]+)"/)?.[1];
+    const apiKey = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1];
+    const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1];
+    const visitorData = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/)?.[1];
 
     return {
       ...merged,
@@ -504,7 +504,10 @@ export class YTMusic {
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         console.warn("[Aural API] YouTube Music client config refresh failed; using cached/default config", detail);
-        return this.clientConfigCache || fallback;
+        if (this.clientConfigCache) return this.clientConfigCache;
+        const temporaryFallback = { ...fallback, expiresAt: Date.now() + 5 * 60 * 1000 };
+        this.clientConfigCache = temporaryFallback;
+        return temporaryFallback;
       } finally {
         clearTimeout(timeout);
       }
