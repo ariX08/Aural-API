@@ -7,17 +7,21 @@ import { parseSearchResults, parseSuggestions, parseMusicItem, parseTwoRowItem }
 
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
-  private apiKey = "AIzaSyC9XL3ZjWjXClIX1FmUxJq--EohcD4_oSs";
+  // Keep in sync with ytmusicapi's current unauthenticated WEB_REMIX client.
+  private apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
   private context = {
     client: {
       hl: "en",
       gl: "US",
       clientName: "WEB_REMIX",
-      clientVersion: "1.20251015.03.00",
-      platform: "DESKTOP",
-      utcOffsetMinutes: 0,
+      // YouTube Music rotates this client version frequently. Build today's UTC version.
+      clientVersion: `1.${new Date().toISOString().slice(0, 10).replace(/-/g, "")}.01.00`,
     },
+    user: {},
   };
+  private visitorIdCache: string | null = null;
+  private visitorIdExpiresAt = 0;
+  private visitorIdPromise: Promise<string | null> | null = null;
 
   // ─── Search ───────────────────────────────────────────────
 
@@ -350,16 +354,112 @@ export class YTMusic {
 
   // ─── Private: HTTP ────────────────────────────────────────
 
+  private async getVisitorId(): Promise<string | null> {
+    if (this.visitorIdExpiresAt > Date.now()) return this.visitorIdCache;
+    if (this.visitorIdPromise) return this.visitorIdPromise;
+
+    this.visitorIdPromise = (async () => {
+      try {
+        const response = await fetch("https://music.youtube.com/", {
+          method: "GET",
+          headers: {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0",
+            "Accept": "*/*",
+            "Origin": "https://music.youtube.com",
+            "Cookie": "SOCS=CAI",
+          },
+          signal: AbortSignal.timeout(5000),
+        });
+
+        const html = await response.text();
+        // ytmusicapi obtains VISITOR_DATA from the ytcfg bootstrap on the home page.
+        const match = html.match(/"VISITOR_DATA"\\s*:\\s*"([^"]+)"/);
+        const visitorId = response.ok ? (match?.[1] || null) : null;
+
+        this.visitorIdCache = visitorId;
+        // Cache a successful ID for 30 minutes; retry sooner if YouTube omits it.
+        this.visitorIdExpiresAt = Date.now() + (visitorId ? 30 * 60_000 : 2 * 60_000);
+        if (!visitorId) {
+          console.warn("[Aural API] YouTube Music visitor ID unavailable", {
+            status: response.status,
+            contentType: response.headers.get("content-type") || "unknown",
+          });
+        }
+        return visitorId;
+      } catch (err) {
+        this.visitorIdCache = null;
+        this.visitorIdExpiresAt = Date.now() + 60_000;
+        console.warn("[Aural API] Could not retrieve YouTube Music visitor ID", {
+          message: err instanceof Error ? err.message : String(err),
+        });
+        return null;
+      } finally {
+        this.visitorIdPromise = null;
+      }
+    })();
+
+    return this.visitorIdPromise;
+  }
+
   private async makeRequest(endpoint: string, params: any) {
-    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context: this.context, ...params }) });
-    return response.json();
+    return this.makeRequestWithContext(endpoint, params, this.context);
   }
 
   private async makeRequestWithContext(endpoint: string, params: any, context: any) {
-    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context, ...params }) });
-    return response.json();
+    const url = new URL(`${this.baseURL}/${endpoint}`);
+    url.searchParams.set("alt", "json");
+    url.searchParams.set("key", this.apiKey);
+
+    const visitorId = await this.getVisitorId();
+    const headers: Record<string, string> = {
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0",
+      "Accept": "*/*",
+      "Accept-Encoding": "gzip, deflate",
+      "Content-Type": "application/json",
+      "Origin": "https://music.youtube.com",
+      "Cookie": "SOCS=CAI",
+    };
+    if (visitorId) headers["X-Goog-Visitor-Id"] = visitorId;
+
+    const response = await fetch(url.toString(), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ ...params, context }),
+      signal: AbortSignal.timeout(12_000),
+    });
+
+    const responseText = await response.text();
+    const contentType = response.headers.get("content-type") || "unknown";
+    let data: any;
+
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      const preview = responseText.slice(0, 220).replace(/\\s+/g, " ");
+      console.error("[Aural API] YouTube Music returned a non-JSON response", {
+        endpoint,
+        status: response.status,
+        contentType,
+        bodyPreview: preview,
+      });
+      throw new Error(
+        `YouTube Music returned a non-JSON response (HTTP ${response.status}, ${contentType}).`
+      );
+    }
+
+    if (!response.ok) {
+      const upstreamMessage = data?.error?.message || data?.message || response.statusText;
+      console.error("[Aural API] YouTube Music upstream request failed", {
+        endpoint,
+        status: response.status,
+        message: String(upstreamMessage).slice(0, 180),
+      });
+      throw new Error(
+        `YouTube Music returned HTTP ${response.status}: ${String(upstreamMessage).slice(0, 180)}`
+      );
+    }
+
+    return data;
   }
 
   // ─── Private: Filters ─────────────────────────────────────
