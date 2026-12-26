@@ -70,7 +70,17 @@ async function handler(req: Request): Promise<Response> {
     return json({ error: "Route not found", path: pathname }, 404);
   } catch (err) {
     console.error("Error:", err);
-    return json({ error: "Internal server error", message: String(err) }, 500);
+    const message = err instanceof Error ? err.message : String(err);
+    // A rejected or malformed YouTube Music response is an upstream gateway
+    // failure, not an internal Aural API crash.
+    const isYouTubeMusicUpstreamError = message.startsWith("YouTube Music returned");
+    return json(
+      {
+        error: isYouTubeMusicUpstreamError ? "Upstream service error" : "Internal server error",
+        message,
+      },
+      isYouTubeMusicUpstreamError ? 502 : 500,
+    );
   }
 }
 
