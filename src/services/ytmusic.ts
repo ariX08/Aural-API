@@ -26,7 +26,7 @@ export class YTMusic {
 
   async search(query: string, filter?: string, continuationToken?: string, _ignoreSpelling = false, region?: string, language?: string) {
     const normalizedQuery = query.normalize("NFC");
-    const filterParams = this.getFilterParams(filter);
+    const filterParams = this.getFilterParams(filter, _ignoreSpelling);
 
     const params: any = continuationToken
       ? { continuation: continuationToken }
@@ -462,18 +462,45 @@ export class YTMusic {
 
   // ─── Private: Filters ─────────────────────────────────────
 
-  private getFilterParams(filter?: string): string | undefined {
-    if (!filter) return undefined;
-    const filterMap: Record<string, string> = {
-      songs: "EgWKAQIIAWoKEAkQAxAEEAoQBQ%3D%3D",
-      videos: "EgWKAQIQAWoKEAkQAxAEEAoQBQ%3D%3D",
-      albums: "EgWKAQIYAWoKEAkQAxAEEAoQBQ%3D%3D",
-      artists: "EgWKAQIgAWoKEAkQAxAEEAoQBQ%3D%3D",
-      playlists: "EgWKAQIoAWoKEAkQAxAEEAoQBQ%3D%3D",
-      community_playlists: "EgeKAQQoAEABagoQAxAEEAkQChAF",
-      featured_playlists: "EgeKAQQoADgBagoQAxAEEAkQChAF",
+  private getFilterParams(filter?: string, ignoreSpelling = false): string | undefined {
+    // Ported from ytmusicapi's current get_search_params implementation.
+    // These are request-body params, not URL query parameters.
+    if (!filter && !ignoreSpelling) return undefined;
+
+    if (!filter && ignoreSpelling) {
+      return "EhGKAQ4IARABGAEgASgAOAFAAUICCAE%3D";
+    }
+
+    if (filter === "playlists") {
+      return ignoreSpelling
+        ? "Eg-KAQwIABAAGAAgACgBMABCAggBagoQBBADEAkQBRAK"
+        : "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D";
+    }
+
+    if (filter === "community_playlists" || filter === "featured_playlists") {
+      const subtype = filter === "featured_playlists" ? "Dg" : "EA";
+      const suffix = ignoreSpelling
+        ? "BQgIIAWoMEA4QChADEAQQCRAF"
+        : "BagwQDhAKEAMQBBAJEAU%3D";
+      return `EgeKAQQoA${subtype}${suffix}`;
+    }
+
+    const filterCodes: Record<string, string> = {
+      songs: "II",
+      videos: "IQ",
+      albums: "IY",
+      artists: "Ig",
+      profiles: "JY",
+      podcasts: "JQ",
+      episodes: "JI",
     };
-    return filterMap[filter] || undefined;
+    const filterCode = filter ? filterCodes[filter] : undefined;
+    if (!filterCode) return undefined;
+
+    const suffix = ignoreSpelling
+      ? "AUICCAFqDBAOEAoQAxAEEAkQBQ%3D%3D"
+      : "AWoMEA4QChADEAQQCRAF";
+    return `EgWKAQ${filterCode}${suffix}`;
   }
 
   // ─── Private: Charts/Moods parsing ────────────────────────
