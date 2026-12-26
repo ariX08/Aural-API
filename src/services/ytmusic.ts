@@ -358,8 +358,51 @@ export class YTMusic {
 
   private async makeRequestWithContext(endpoint: string, params: any, context: any) {
     const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context, ...params }) });
-    return response.json();
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 12_000);
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "Origin": "https://music.youtube.com",
+          "Referer": "https://music.youtube.com/",
+          "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
+        },
+        body: JSON.stringify({ context, ...params }),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new Error(`YouTube Music request failed before a response (${reason})`);
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    const contentType = response.headers.get("content-type") || "unknown";
+    const body = await response.text();
+    if (!response.ok) {
+      throw new Error(`YouTube Music returned HTTP ${response.status} (${contentType}): ${body.slice(0, 240)}`);
+    }
+
+    let data: any;
+    try {
+      data = JSON.parse(body);
+    } catch {
+      throw new Error(`YouTube Music returned a non-JSON response (${contentType})`);
+    }
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      throw new Error("YouTube Music returned an unexpected response shape");
+    }
+    if (data.error) {
+      const upstreamCode = data.error.code ?? "unknown";
+      const upstreamMessage = data.error.message ?? "provider error";
+      throw new Error(`YouTube Music API error ${upstreamCode}: ${String(upstreamMessage).slice(0, 180)}`);
+    }
+    return data;
   }
 
   // ─── Private: Filters ─────────────────────────────────────
