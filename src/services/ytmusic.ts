@@ -373,7 +373,7 @@ export class YTMusic {
 
         const html = await response.text();
         // ytmusicapi obtains VISITOR_DATA from the ytcfg bootstrap on the home page.
-        const match = html.match(/"VISITOR_DATA"\\s*:\\s*"([^"]+)"/);
+        const match = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/);
         const visitorId = response.ok ? (match?.[1] || null) : null;
 
         this.visitorIdCache = visitorId;
@@ -435,7 +435,7 @@ export class YTMusic {
     try {
       data = JSON.parse(responseText);
     } catch {
-      const preview = responseText.slice(0, 220).replace(/\\s+/g, " ");
+      const preview = responseText.slice(0, 220).replace(/\s+/g, " ");
       console.error("[Aural API] YouTube Music returned a non-JSON response", {
         endpoint,
         status: response.status,
