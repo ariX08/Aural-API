@@ -41,7 +41,7 @@ export async function fetchUpstreamText(
         // because some upstream responses may contain request-specific data.
         const contentType = response.headers.get("content-type") || "unknown";
         const preview = options.includeErrorBody
-          ? body.replace(/[\\r\\n\\t]+/g, " ").replace(/\\s{2,}/g, " ").slice(0, 320)
+          ? body.replace(/[\r\n\t]+/g, " ").replace(/\s{2,}/g, " ").slice(0, 320)
           : "";
         const diagnostic = preview
           ? ` (${contentType}; response: ${preview})`
