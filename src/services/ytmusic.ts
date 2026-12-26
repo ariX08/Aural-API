@@ -38,8 +38,8 @@ export class YTMusic {
       hl: "en",
       gl: "US",
       clientName: "WEB_REMIX",
-      // Fallback only. Prefer the live version advertised by YouTube Music bootstrap.
-      clientVersion: "1.20261226.01.00",
+      // Each request replaces this baseline with a validated UTC-date version.
+      clientVersion: FALLBACK_CLIENT_VERSION,
     },
     user: {},
   };
