@@ -8,13 +8,14 @@ import { fetchUpstreamText, UpstreamServiceError } from "../helpers/upstream.ts"
 
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
-  private apiKey = "AIzaSyC9XL3ZjWjXClIX1FmUxJq--EohcD4_oSs";
+  // Public WEB_REMIX key used by current YouTube Music InnerTube clients.
+  private apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
   private context = {
     client: {
       hl: "en",
       gl: "US",
       clientName: "WEB_REMIX",
-      clientVersion: "1.20251015.03.00",
+      clientVersion: "1.20260707.12.00",
       platform: "DESKTOP",
       utcOffsetMinutes: 0,
     },
@@ -308,7 +309,7 @@ export class YTMusic {
     const data = await this.makeRequestWithContext(
       "next",
       { videoId },
-      { client: { clientName: "WEB", clientVersion: "2.20251013.01.00", hl: "en", gl: "US" } },
+      { client: { clientName: "WEB", clientVersion: "2.20260708.00.00", hl: "en", gl: "US" } },
     );
 
     const secondaryResults = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results || [];
