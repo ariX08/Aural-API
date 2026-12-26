@@ -366,14 +366,16 @@ export class YTMusic {
 
   private getFilterParams(filter?: string): string | undefined {
     if (!filter) return undefined;
+    // Current WEB_REMIX search filters. YouTube periodically rotates these
+    // opaque filter parameters; stale values can return empty or invalid tabs.
     const filterMap: Record<string, string> = {
-      songs: "EgWKAQIIAWoKEAkQAxAEEAoQBQ%3D%3D",
-      videos: "EgWKAQIQAWoKEAkQAxAEEAoQBQ%3D%3D",
-      albums: "EgWKAQIYAWoKEAkQAxAEEAoQBQ%3D%3D",
-      artists: "EgWKAQIgAWoKEAkQAxAEEAoQBQ%3D%3D",
-      playlists: "EgWKAQIoAWoKEAkQAxAEEAoQBQ%3D%3D",
-      community_playlists: "EgeKAQQoAEABagoQAxAEEAkQChAF",
-      featured_playlists: "EgeKAQQoADgBagoQAxAEEAkQChAF",
+      songs: "EgWKAQIIAWoMEA4QChADEAQQCRAF",
+      videos: "EgWKAQIQAWoMEA4QChADEAQQCRAF",
+      albums: "EgWKAQIYAWoMEA4QChADEAQQCRAF",
+      artists: "EgWKAQIgAWoMEA4QChADEAQQCRAF",
+      playlists: "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D",
+      community_playlists: "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D",
+      featured_playlists: "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D",
     };
     return filterMap[filter] || undefined;
   }

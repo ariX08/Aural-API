@@ -13,7 +13,9 @@ export async function handleSearch(req: Request, searchParams: URLSearchParams, 
   const filter = searchParams.get("filter") || undefined;
   const continuationToken = searchParams.get("continuationToken") || undefined;
   const ignoreSpelling = searchParams.get("ignore_spelling") === "true";
-  const withFallback = searchParams.get("fallback") !== "0";
+  // Search results already contain YouTube Music video IDs. Keep the
+  // heavier YouTube HTML lookup opt-in instead of slowing every song search.
+  const withFallback = searchParams.get("fallback") === "1";
 
   let region = searchParams.get("region") || searchParams.get("gl") || undefined;
   let language = searchParams.get("language") || searchParams.get("hl") || undefined;
