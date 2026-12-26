@@ -504,7 +504,11 @@ export class YTMusic {
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error);
         console.warn("[Aural API] YouTube Music client config refresh failed; using cached/default config", detail);
-        if (this.clientConfigCache) return this.clientConfigCache;
+        if (this.clientConfigCache) {
+          const staleFallback = { ...this.clientConfigCache, expiresAt: Date.now() + 5 * 60 * 1000 };
+          this.clientConfigCache = staleFallback;
+          return staleFallback;
+        }
         const temporaryFallback = { ...fallback, expiresAt: Date.now() + 5 * 60 * 1000 };
         this.clientConfigCache = temporaryFallback;
         return temporaryFallback;
