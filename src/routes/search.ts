@@ -13,9 +13,7 @@ export async function handleSearch(req: Request, searchParams: URLSearchParams, 
   const filter = searchParams.get("filter") || undefined;
   const continuationToken = searchParams.get("continuationToken") || undefined;
   const ignoreSpelling = searchParams.get("ignore_spelling") === "true";
-  // Search results already contain YouTube Music video IDs. Keep the
-  // heavier YouTube HTML lookup opt-in instead of slowing every song search.
-  const withFallback = searchParams.get("fallback") === "1";
+  const withFallback = searchParams.get("fallback") !== "0";
 
   let region = searchParams.get("region") || searchParams.get("gl") || undefined;
   let language = searchParams.get("language") || searchParams.get("hl") || undefined;
@@ -27,20 +25,7 @@ export async function handleSearch(req: Request, searchParams: URLSearchParams, 
 
   if (!query && !continuationToken) return error("Missing 'q' or 'continuationToken'");
 
-  let results: Awaited<ReturnType<YTMusic["search"]>>;
-  try {
-    results = await ytmusic.search(query || "", filter, continuationToken, ignoreSpelling, region, language);
-  } catch (upstreamError) {
-    const detail = upstreamError instanceof Error ? upstreamError.message : String(upstreamError);
-    console.error("[Aural API] /api/search upstream failure", detail);
-    // An upstream provider failure is a gateway error, not an application
-    // crash. Keep provider internals in Workers logs, not in public responses.
-    return json({
-      error: "YouTube Music search is temporarily unavailable",
-      code: "YOUTUBE_MUSIC_UPSTREAM_ERROR",
-      retryable: true,
-    }, 502);
-  }
+  const results = await ytmusic.search(query || "", filter, continuationToken, ignoreSpelling, region, language);
 
   // Add fallback YouTube IDs for songs
   if (withFallback && filter === "songs" && results.results?.length > 0) {

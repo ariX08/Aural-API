@@ -4,42 +4,20 @@
  */
 
 import { parseSearchResults, parseSuggestions, parseMusicItem, parseTwoRowItem } from "./ytmusic-parser.ts";
-import { fetchUpstreamText, UpstreamServiceError } from "../helpers/upstream.ts";
-
-type YouTubeMusicClientConfig = {
-  apiKey: string;
-  clientVersion: string;
-  visitorData?: string;
-  expiresAt: number;
-};
-
-const YTMUSIC_USER_AGENT =
-  "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:88.0) Gecko/20100101 Firefox/88.0";
-const YTMUSIC_ORIGIN = "https://music.youtube.com";
-
-// This is the currently published WEB_REMIX key used by ytmusicapi.
-// The live page configuration below takes precedence whenever it is available.
-const FALLBACK_YTMUSIC_API_KEY = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
 
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
-  private apiKey = FALLBACK_YTMUSIC_API_KEY;
-  private clientConfigCache: YouTubeMusicClientConfig | null = null;
-  private clientConfigPromise: Promise<YouTubeMusicClientConfig> | null = null;
+  private apiKey = "AIzaSyC9XL3ZjWjXClIX1FmUxJq--EohcD4_oSs";
   private context = {
     client: {
       hl: "en",
       gl: "US",
       clientName: "WEB_REMIX",
-      clientVersion: this.getDefaultClientVersion(),
+      clientVersion: "1.20251015.03.00",
       platform: "DESKTOP",
       utcOffsetMinutes: 0,
     },
   };
-  private responseCache = new Map<string, { value: any; freshUntil: number; staleUntil: number }>();
-  private inFlightRequests = new Map<string, Promise<any>>();
-  private activeRequests = 0;
-  private requestWaiters: Array<() => void> = [];
 
   // ─── Search ───────────────────────────────────────────────
 
@@ -178,11 +156,11 @@ export class YTMusic {
   }
 
   async getArtistSummary(artistId: string, country = "US") {
-    const data = await this.makeRequestWithContext(
-      "browse",
-      { browseId: artistId },
-      { client: { ...this.context.client, gl: country } },
-    );
+    const url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
+    const body = { browseId: artistId, context: { client: { ...this.context.client, gl: country } } };
+
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
 
     const header = data?.header?.musicImmersiveHeaderRenderer || data?.header?.musicVisualHeaderRenderer;
     const contents = data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
@@ -322,11 +300,11 @@ export class YTMusic {
   }
 
   async getRelated(videoId: string) {
-    const data = await this.makeRequestWithContext(
-      "next",
-      { videoId },
-      { client: { clientName: "WEB", clientVersion: "2.20251013.01.00", hl: "en", gl: "US" } },
-    );
+    const url = `https://www.youtube.com/youtubei/v1/next?key=${this.apiKey}`;
+    const body = { videoId, context: { client: { clientName: "WEB", clientVersion: "2.20251013.01.00" } } };
+
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const data = await response.json();
 
     const secondaryResults = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results || [];
     const results: any[] = [];
@@ -373,263 +351,29 @@ export class YTMusic {
   // ─── Private: HTTP ────────────────────────────────────────
 
   private async makeRequest(endpoint: string, params: any) {
-    return this.requestJson(endpoint, params, this.context);
+    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context: this.context, ...params }) });
+    return response.json();
   }
 
   private async makeRequestWithContext(endpoint: string, params: any, context: any) {
-    return this.requestJson(endpoint, params, context);
-  }
-
-  private getCachePolicy(endpoint: string, params: any): { ttlMs: number; staleMs: number } {
-    if (endpoint === "search") return { ttlMs: 45_000, staleMs: 5 * 60_000 };
-    if (endpoint === "music/get_search_suggestions") return { ttlMs: 20_000, staleMs: 90_000 };
-    if (endpoint === "player") return { ttlMs: 10 * 60_000, staleMs: 30 * 60_000 };
-    if (endpoint === "browse") {
-      return params?.browseId === "FEmusic_charts"
-        ? { ttlMs: 8 * 60_000, staleMs: 45 * 60_000 }
-        : { ttlMs: 4 * 60_000, staleMs: 30 * 60_000 };
-    }
-    return { ttlMs: 0, staleMs: 0 };
-  }
-
-  private async withRequestSlot<T>(run: () => Promise<T>): Promise<T> {
-    if (this.activeRequests >= 4) {
-      await new Promise<void>((resolve) => this.requestWaiters.push(resolve));
-    } else {
-      this.activeRequests += 1;
-    }
-
-    try {
-      return await run();
-    } finally {
-      const next = this.requestWaiters.shift();
-      if (next) next();
-      else this.activeRequests -= 1;
-    }
-  }
-
-  private getDefaultClientVersion(): string {
-    const date = new Date().toISOString().slice(0, 10).replace(/-/g, "");
-    return `1.${date}.01.00`;
-  }
-
-  private extractYtConfig(html: string): Record<string, any> {
-    const merged: Record<string, any> = {};
-    const matches = html.matchAll(/ytcfg\.set\s*\(\s*(\{[\s\S]*?\})\s*\)\s*;/g);
-
-    for (const match of matches) {
-      try {
-        const config = JSON.parse(match[1]);
-        if (config && typeof config === "object" && !Array.isArray(config)) {
-          Object.assign(merged, config);
-          if (typeof merged.INNERTUBE_API_KEY === "string") return merged;
-        }
-      } catch {
-        // Ignore non-JSON ytcfg calls and continue looking for the main config.
-      }
-    }
-
-    // Some page variants expose the values in serialized config without a ytcfg.set wrapper.
-    const apiKey = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1];
-    const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1];
-    const visitorData = html.match(/"VISITOR_DATA"\s*:\s*"([^"]+)"/)?.[1];
-
-    return {
-      ...merged,
-      ...(apiKey ? { INNERTUBE_API_KEY: apiKey } : {}),
-      ...(clientVersion ? { INNERTUBE_CLIENT_VERSION: clientVersion } : {}),
-      ...(visitorData ? { VISITOR_DATA: visitorData } : {}),
-    };
-  }
-
-  private async getClientConfig(): Promise<YouTubeMusicClientConfig> {
-    const now = Date.now();
-    if (this.clientConfigCache && now < this.clientConfigCache.expiresAt) {
-      return this.clientConfigCache;
-    }
-    if (this.clientConfigPromise) return this.clientConfigPromise;
-
-    const fallback: YouTubeMusicClientConfig = {
-      apiKey: this.apiKey,
-      clientVersion: this.getDefaultClientVersion(),
-      expiresAt: now + 6 * 60 * 60 * 1000,
-    };
-
-    const pending = (async (): Promise<YouTubeMusicClientConfig> => {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4_500);
-      try {
-        const response = await fetch(YTMUSIC_ORIGIN, {
-          method: "GET",
-          headers: {
-            "Accept": "text/html,application/xhtml+xml",
-            "User-Agent": YTMUSIC_USER_AGENT,
-          },
-          signal: controller.signal,
-        });
-        if (!response.ok) {
-          throw new Error(`YouTube Music homepage returned HTTP ${response.status}`);
-        }
-
-        const html = await response.text();
-        const config = this.extractYtConfig(html);
-        const apiKey = typeof config.INNERTUBE_API_KEY === "string" && config.INNERTUBE_API_KEY.length > 10
-          ? config.INNERTUBE_API_KEY
-          : null;
-        if (!apiKey) {
-          throw new Error("YouTube Music homepage did not expose INNERTUBE_API_KEY");
-        }
-
-        const clientVersion =
-          typeof config.INNERTUBE_CLIENT_VERSION === "string" && config.INNERTUBE_CLIENT_VERSION.length > 5
-            ? config.INNERTUBE_CLIENT_VERSION
-            : this.getDefaultClientVersion();
-        const visitorData = typeof config.VISITOR_DATA === "string" && config.VISITOR_DATA.length > 5
-          ? config.VISITOR_DATA
-          : undefined;
-
-        const refreshed: YouTubeMusicClientConfig = {
-          apiKey,
-          clientVersion,
-          ...(visitorData ? { visitorData } : {}),
-          expiresAt: Date.now() + 6 * 60 * 60 * 1000,
-        };
-        this.clientConfigCache = refreshed;
-        this.apiKey = apiKey;
-        console.info("[Aural API] refreshed YouTube Music client config", {
-          clientVersion,
-          visitorDataAvailable: Boolean(visitorData),
-        });
-        return refreshed;
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error);
-        console.warn("[Aural API] YouTube Music client config refresh failed; using cached/default config", detail);
-        if (this.clientConfigCache) {
-          const staleFallback = { ...this.clientConfigCache, expiresAt: Date.now() + 5 * 60 * 1000 };
-          this.clientConfigCache = staleFallback;
-          return staleFallback;
-        }
-        const temporaryFallback = { ...fallback, expiresAt: Date.now() + 5 * 60 * 1000 };
-        this.clientConfigCache = temporaryFallback;
-        return temporaryFallback;
-      } finally {
-        clearTimeout(timeout);
-      }
-    })();
-
-    this.clientConfigPromise = pending;
-    try {
-      return await pending;
-    } finally {
-      if (this.clientConfigPromise === pending) this.clientConfigPromise = null;
-    }
-  }
-
-  private async requestJson(endpoint: string, params: any, context: any): Promise<any> {
-    const policy = this.getCachePolicy(endpoint, params);
-    const key = JSON.stringify([endpoint, context, params]);
-    const now = Date.now();
-    const cached = this.responseCache.get(key);
-    if (cached && now < cached.freshUntil) return cached.value;
-
-    const inFlight = this.inFlightRequests.get(key);
-    if (inFlight) return inFlight;
-
-    const request = this.withRequestSlot(async () => {
-      const clientConfig = await this.getClientConfig();
-      const requestContext = context?.client?.clientName === "WEB_REMIX"
-        ? {
-            ...context,
-            client: { ...context.client, clientVersion: clientConfig.clientVersion },
-          }
-        : context;
-      const url = `${this.baseURL}/${endpoint}?key=${encodeURIComponent(clientConfig.apiKey)}`;
-      const headers: Record<string, string> = {
-        "Content-Type": "application/json",
-        "Accept": "*/*",
-        "Origin": YTMUSIC_ORIGIN,
-        "User-Agent": YTMUSIC_USER_AGENT,
-      };
-      if (clientConfig.visitorData) headers["X-Goog-Visitor-Id"] = clientConfig.visitorData;
-
-      const result = await fetchUpstreamText(url, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ context: requestContext, ...params }),
-      }, {
-        provider: "YouTube Music",
-        timeoutMs: 9_500,
-        retries: 1,
-        includeErrorBody: true,
-      });
-
-      let data: any;
-      try {
-        data = JSON.parse(result.body);
-      } catch (cause) {
-        throw new UpstreamServiceError(
-          "YouTube Music",
-          `YouTube Music returned invalid JSON (${result.contentType})`,
-          result.status,
-          cause,
-        );
-      }
-      if (!data || typeof data !== "object" || Array.isArray(data)) {
-        throw new UpstreamServiceError("YouTube Music", "YouTube Music returned an unexpected response shape", result.status);
-      }
-      if (data.error) {
-        const upstreamCode = data.error.code ?? "unknown";
-        const upstreamMessage = data.error.message ?? "provider error";
-        throw new UpstreamServiceError(
-          "YouTube Music",
-          `YouTube Music API error ${upstreamCode}: ${String(upstreamMessage).slice(0, 160)}`,
-          result.status,
-        );
-      }
-      return data;
-    });
-
-    this.inFlightRequests.set(key, request);
-    try {
-      const value = await request;
-      if (policy.ttlMs > 0) {
-        this.responseCache.set(key, {
-          value,
-          freshUntil: Date.now() + policy.ttlMs,
-          staleUntil: Date.now() + policy.ttlMs + policy.staleMs,
-        });
-        while (this.responseCache.size > 240) {
-          const oldest = this.responseCache.keys().next().value;
-          if (typeof oldest !== "string") break;
-          this.responseCache.delete(oldest);
-        }
-      }
-      return value;
-    } catch (error) {
-      if (cached && Date.now() < cached.staleUntil) {
-        console.warn("[Aural API] serving stale YouTube Music response", endpoint);
-        return cached.value;
-      }
-      throw error;
-    } finally {
-      if (this.inFlightRequests.get(key) === request) this.inFlightRequests.delete(key);
-    }
+    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
+    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context, ...params }) });
+    return response.json();
   }
 
   // ─── Private: Filters ─────────────────────────────────────
 
   private getFilterParams(filter?: string): string | undefined {
     if (!filter) return undefined;
-    // Current WEB_REMIX search filters. YouTube periodically rotates these
-    // opaque filter parameters; stale values can return empty or invalid tabs.
     const filterMap: Record<string, string> = {
-      songs: "EgWKAQIIAWoMEA4QChADEAQQCRAF",
-      videos: "EgWKAQIQAWoMEA4QChADEAQQCRAF",
-      albums: "EgWKAQIYAWoMEA4QChADEAQQCRAF",
-      artists: "EgWKAQIgAWoMEA4QChADEAQQCRAF",
-      playlists: "Eg-KAQwIABAAGAAgACgBMABqChAEEAMQCRAFEAo%3D",
-      community_playlists: "EgeKAQQoAEABagwQDhAKEAMQBBAJEAU%3D",
-      featured_playlists: "EgeKAQQoADgBagwQDhAKEAMQBBAJEAU%3D",
+      songs: "EgWKAQIIAWoKEAkQAxAEEAoQBQ%3D%3D",
+      videos: "EgWKAQIQAWoKEAkQAxAEEAoQBQ%3D%3D",
+      albums: "EgWKAQIYAWoKEAkQAxAEEAoQBQ%3D%3D",
+      artists: "EgWKAQIgAWoKEAkQAxAEEAoQBQ%3D%3D",
+      playlists: "EgWKAQIoAWoKEAkQAxAEEAoQBQ%3D%3D",
+      community_playlists: "EgeKAQQoAEABagoQAxAEEAkQChAF",
+      featured_playlists: "EgeKAQQoADgBagoQAxAEEAkQChAF",
     };
     return filterMap[filter] || undefined;
   }

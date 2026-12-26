@@ -8,7 +8,6 @@
  */
 
 import { YTMusic } from "./src/services/ytmusic.ts";
-import { UpstreamServiceError } from "./src/helpers/upstream.ts";
 import { YouTubeSearch } from "./src/services/youtube-search.ts";
 import { json, corsHeaders } from "./src/helpers/response.ts";
 import { html as uiHtml } from "./ui.ts";
@@ -88,10 +87,7 @@ async function handler(req: Request): Promise<Response> {
 
   } catch (err) {
     console.error("Error:", err);
-    if (err instanceof UpstreamServiceError) {
-      return json({ error: "A music provider is temporarily unavailable", code: "UPSTREAM_UNAVAILABLE", retryable: true }, 502);
-    }
-    return json({ error: "Internal server error", code: "INTERNAL_ERROR" }, 500);
+    return json({ error: "Internal server error", message: String(err) }, 500);
   }
 }
 
