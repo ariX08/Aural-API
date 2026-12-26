@@ -6,48 +6,104 @@
 import { YTMusic } from "./ytmusic.ts";
 import { LastFM, getTopArtists as lastfmTopArtists, getTopTracks as lastfmTopTracks } from "./lastfm.ts";
 
-export async function getTrendingMusic(country = "United States", ytmusic?: YTMusic) {
+function getCountryName(country: string): string {
+  const names: Record<string, string> = {
+    IN: "India", US: "United States", GB: "United Kingdom", CA: "Canada",
+    AU: "Australia", NZ: "New Zealand", JP: "Japan", KR: "South Korea",
+    DE: "Germany", FR: "France", BR: "Brazil", MX: "Mexico", ES: "Spain",
+    IT: "Italy", ID: "Indonesia", PH: "Philippines", PK: "Pakistan",
+    BD: "Bangladesh", NG: "Nigeria", ZA: "South Africa", SG: "Singapore",
+  };
+  return names[country.toUpperCase()] || country;
+}
+
+type FeedCacheEntry = { value: any; expiresAt: number; staleUntil: number };
+const feedCache = new Map<string, FeedCacheEntry>();
+const feedInflight = new Map<string, Promise<any>>();
+
+async function cachedFeed(
+  key: string,
+  ttlMs: number,
+  staleMs: number,
+  load: () => Promise<any>,
+) {
+  const now = Date.now();
+  const cached = feedCache.get(key);
+  if (cached && now < cached.expiresAt) return cached.value;
+  const current = feedInflight.get(key);
+  if (current) return current;
+
+  const request = load();
+  feedInflight.set(key, request);
   try {
-    if (ytmusic) {
-      const searchQueries = [
-        `${country}n music 2026`,
-        `${country}n songs`,
-        `${country}n hits`,
-        `popular ${country}n music`,
-        `new ${country}n songs 2026`,
-      ];
-
-      const allTracks: any[] = [];
-      const seenIds = new Set<string>();
-
-      for (const query of searchQueries) {
-        if (allTracks.length >= 30) break;
-        const results = await ytmusic.search(query, "songs");
-        if (results.results) {
-          for (const t of results.results) {
-            if (t.videoId && !seenIds.has(t.videoId)) {
-              seenIds.add(t.videoId);
-              allTracks.push({
-                name: t.title,
-                artist: t.artists?.map((a: any) => a.name).join(", "),
-                videoId: t.videoId,
-                thumbnail: t.thumbnails?.[0]?.url,
-                duration: t.duration,
-              });
-            }
-            if (allTracks.length >= 30) break;
-          }
-        }
-      }
-
-      if (allTracks.length > 0) {
-        return { success: true, country, tracks: allTracks };
+    const value = await request;
+    const useful = value && value.success !== false &&
+      (Array.isArray(value.tracks) ? value.tracks.length > 0 :
+        Array.isArray(value.artists) ? value.artists.length > 0 : true);
+    if (useful) {
+      feedCache.set(key, {
+        value,
+        expiresAt: Date.now() + ttlMs,
+        staleUntil: Date.now() + ttlMs + staleMs,
+      });
+      while (feedCache.size > 80) {
+        const oldest = feedCache.keys().next().value;
+        if (typeof oldest !== "string") break;
+        feedCache.delete(oldest);
       }
     }
-    return { success: false, error: "Could not fetch trending" };
-  } catch (err) {
-    return { success: false, error: String(err) };
+    return value;
+  } catch (error) {
+    if (cached && Date.now() < cached.staleUntil) {
+      console.warn("[Aural API] serving stale discovery feed", key);
+      return cached.value;
+    }
+    throw error;
+  } finally {
+    if (feedInflight.get(key) === request) feedInflight.delete(key);
   }
+}
+
+export async function getTrendingMusic(country = "United States", ytmusic?: YTMusic) {
+  const countryCode = country.toUpperCase();
+  const countryLabel = getCountryName(country);
+  return cachedFeed(`trending:${countryCode}`, 10 * 60_000, 60 * 60_000, async () => {
+    if (!ytmusic) return { success: false, error: "Music search is unavailable", tracks: [] };
+    const queries = [
+      `trending songs in ${countryLabel}`,
+      countryCode === "IN" ? "popular Indian music hits" : `top music hits ${countryLabel}`,
+    ];
+    const outcomes = await Promise.allSettled(
+      queries.map((query) => ytmusic.search(query, "songs", undefined, false, countryCode)),
+    );
+    const allTracks: any[] = [];
+    const seenIds = new Set<string>();
+    for (const outcome of outcomes) {
+      if (outcome.status !== "fulfilled") continue;
+      for (const track of outcome.value.results || []) {
+        if (!track.videoId || seenIds.has(track.videoId)) continue;
+        seenIds.add(track.videoId);
+        allTracks.push({
+          name: track.title,
+          artist: track.artists?.map((artist: any) => artist.name).join(", "),
+          videoId: track.videoId,
+          thumbnail: track.thumbnails?.[0]?.url,
+          duration: track.duration,
+        });
+        if (allTracks.length >= 30) break;
+      }
+    }
+    if (allTracks.length > 0) {
+      return { success: true, country: countryLabel, tracks: allTracks };
+    }
+    const failed = outcomes.some((outcome) => outcome.status === "rejected");
+    return {
+      success: false,
+      error: failed ? "Music discovery is temporarily unavailable" : "No trending tracks were returned",
+      tracks: [],
+      retryable: failed,
+    };
+  });
 }
 
 export async function getRadio(videoId: string, ytmusic: YTMusic) {
