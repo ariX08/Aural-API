@@ -5,6 +5,31 @@
 
 import { parseSearchResults, parseSuggestions, parseMusicItem, parseTwoRowItem } from "./ytmusic-parser.ts";
 
+const FALLBACK_CLIENT_VERSION = "1.20261226.01.00";
+
+type ClientVersionSource = "utc-date" | "pinned-fallback";
+
+/**
+ * ytmusicapi's WEB_REMIX client version is date-based: 1.YYYYMMDD.01.00 (UTC).
+ * Never derive it from an upstream HTTP Date header: intermediary/error responses
+ * can carry invalid or epoch dates.
+ */
+export function getDailyClientVersion(now: Date = new Date()): {
+  version: string;
+  source: ClientVersionSource;
+} {
+  const timestamp = now.getTime();
+  const year = now.getUTCFullYear();
+  // Protect against an invalid or badly skewed runtime clock (e.g. 1970).
+  if (!Number.isFinite(timestamp) || year < 2025 || year > 2100) {
+    return { version: FALLBACK_CLIENT_VERSION, source: "pinned-fallback" };
+  }
+  const date = String(year) +
+    String(now.getUTCMonth() + 1).padStart(2, "0") +
+    String(now.getUTCDate()).padStart(2, "0");
+  return { version: "1." + date + ".01.00", source: "utc-date" };
+}
+
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
   // Unauthenticated WEB_REMIX requests use alt=json without an API key.
@@ -21,7 +46,6 @@ export class YTMusic {
   private visitorIdCache: string | null = null;
   private visitorIdExpiresAt = 0;
   private visitorIdPromise: Promise<string | null> | null = null;
-  private clientVersionCache: string | null = null;
 
   // ─── Search ───────────────────────────────────────────────
 
@@ -384,23 +408,9 @@ export class YTMusic {
             const config = JSON.parse(configMatch[1]);
             visitorId = typeof config.VISITOR_DATA === "string" ? config.VISITOR_DATA : null;
 
-            // Prefer the exact client version published by YouTube Music's own bootstrap.
-            const bootstrapVersion = config.INNERTUBE_CLIENT_VERSION || config.INNERTUBE_CONTEXT?.client?.clientVersion;
-            if (typeof bootstrapVersion === "string" && /^1\.\d{8}\.\d{2}\.\d{2}$/.test(bootstrapVersion)) {
-              this.clientVersionCache = bootstrapVersion;
-            }
+
           } catch {
             visitorId = null;
-          }
-        }
-
-        // Fallback to YouTube's HTTP Date header, not the Worker's runtime clock.
-        if (!this.clientVersionCache) {
-          const serverDateHeader = response.headers.get("date");
-          const serverTimestamp = serverDateHeader ? Date.parse(serverDateHeader) : Number.NaN;
-          if (Number.isFinite(serverTimestamp)) {
-            const day = new Date(serverTimestamp).toISOString().slice(0, 10).replace(/-/g, "");
-            this.clientVersionCache = "1." + day + ".01.00";
           }
         }
 
@@ -438,11 +448,17 @@ export class YTMusic {
     url.searchParams.set("alt", "json");
 
     const visitorId = await this.getVisitorId();
+    const clientVersionInfo = getDailyClientVersion();
+    if (clientVersionInfo.source === "pinned-fallback") {
+      console.warn("[Aural API] Invalid Worker clock; using pinned YouTube Music client version", {
+        clientVersion: clientVersionInfo.version,
+      });
+    }
     const requestContext = {
       ...context,
       client: {
         ...context.client,
-        clientVersion: this.clientVersionCache || context.client.clientVersion,
+        clientVersion: clientVersionInfo.version,
       },
     };
     const headers: Record<string, string> = {
@@ -491,6 +507,7 @@ export class YTMusic {
         errorStatus: data?.error?.status ?? null,
         clientName: requestContext.client?.clientName ?? null,
         clientVersion: requestContext.client?.clientVersion ?? null,
+        clientVersionSource: clientVersionInfo.source,
         region: requestContext.client?.gl ?? null,
         language: requestContext.client?.hl ?? null,
         hasVisitorId: Boolean(visitorId),
