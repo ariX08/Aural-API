@@ -24,7 +24,7 @@ export type UpstreamTextResult = {
 export async function fetchUpstreamText(
   url: string,
   init: RequestInit = {},
-  options: { provider: string; timeoutMs?: number; retries?: number },
+  options: { provider: string; timeoutMs?: number; retries?: number; includeErrorBody?: boolean },
 ): Promise<UpstreamTextResult> {
   const timeoutMs = options.timeoutMs ?? 9_000;
   const retries = options.retries ?? 1;
@@ -37,9 +37,18 @@ export async function fetchUpstreamText(
       const response = await fetch(url, { ...init, signal: controller.signal });
       const body = await response.text();
       if (!response.ok) {
+        // Keep a short provider response preview in server logs. This is opt-in
+        // because some upstream responses may contain request-specific data.
+        const contentType = response.headers.get("content-type") || "unknown";
+        const preview = options.includeErrorBody
+          ? body.replace(/[\\r\\n\\t]+/g, " ").replace(/\\s{2,}/g, " ").slice(0, 320)
+          : "";
+        const diagnostic = preview
+          ? ` (${contentType}; response: ${preview})`
+          : ` (${contentType})`;
         const failure = new UpstreamServiceError(
           options.provider,
-          `${options.provider} returned HTTP ${response.status}`,
+          `${options.provider} returned HTTP ${response.status}${diagnostic}`,
           response.status,
         );
         if (attempt < retries && RETRYABLE_STATUS.has(response.status)) {
