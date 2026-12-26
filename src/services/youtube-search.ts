@@ -3,6 +3,8 @@
  * Searches YouTube for videos, channels, and playlists via web scraping
  */
 
+import { fetchUpstreamText, UpstreamServiceError } from "../helpers/upstream.ts";
+
 export class YouTubeSearch {
   private searchURL = "https://www.youtube.com/results";
   private continuationURL = "https://www.youtube.com/youtubei/v1/search";
@@ -14,8 +16,7 @@ export class YouTubeSearch {
     if (continuationToken) return this.fetchContinuation(continuationToken, "video");
     if (!query) throw new Error("Query is required for initial search");
 
-    const response = await fetch(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAQ%253D%253D`);
-    const html = await response.text();
+    const { body: html } = await fetchUpstreamText(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAQ%253D%253D`, {}, { provider: "YouTube Search", timeoutMs: 8_000, retries: 1 });
     this.extractAPIConfig(html);
     return this.parseVideoResults(html);
   }
@@ -24,8 +25,7 @@ export class YouTubeSearch {
     if (continuationToken) return this.fetchContinuation(continuationToken, "channel");
     if (!query) throw new Error("Query is required for initial search");
 
-    const response = await fetch(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAg%253D%253D`);
-    const html = await response.text();
+    const { body: html } = await fetchUpstreamText(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAg%253D%253D`, {}, { provider: "YouTube Search", timeoutMs: 8_000, retries: 1 });
     this.extractAPIConfig(html);
     return this.parseChannelResults(html);
   }
@@ -34,8 +34,7 @@ export class YouTubeSearch {
     if (continuationToken) return this.fetchContinuation(continuationToken, "playlist");
     if (!query) throw new Error("Query is required for initial search");
 
-    const response = await fetch(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAw%253D%253D`);
-    const html = await response.text();
+    const { body: html } = await fetchUpstreamText(`${this.searchURL}?search_query=${encodeURIComponent(query.normalize("NFC"))}&sp=EgIQAw%253D%253D`, {}, { provider: "YouTube Search", timeoutMs: 8_000, retries: 1 });
     this.extractAPIConfig(html);
     return this.parsePlaylistResults(html);
   }
@@ -66,12 +65,17 @@ export class YouTubeSearch {
 
   private async fetchContinuation(token: string, type: string) {
     if (!this.apiKey) throw new Error("API key not initialized");
-    const response = await fetch(`${this.continuationURL}?key=${this.apiKey}`, {
+    const { body } = await fetchUpstreamText(`${this.continuationURL}?key=${this.apiKey}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ continuation: token, context: { client: { clientName: "WEB", clientVersion: this.clientVersion || "2.20231219.01.00" } } }),
-    });
-    const data = await response.json();
+    }, { provider: "YouTube Search", timeoutMs: 8_000, retries: 1 });
+    let data: any;
+    try {
+      data = JSON.parse(body);
+    } catch (cause) {
+      throw new UpstreamServiceError("YouTube Search", "YouTube Search returned invalid JSON", 502, cause);
+    }
     return this.parseContinuationResults(data, type);
   }
 

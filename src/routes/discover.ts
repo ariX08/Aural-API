@@ -55,7 +55,7 @@ export async function handleDiscoverRoutes(pathname: string, searchParams: URLSe
     const title = searchParams.get("title"), artist = searchParams.get("artist");
     if (!title || !artist) return error("Missing title or artist");
     const result = await getSimilarTracks(title, artist, searchParams.get("limit") || "5", youtubeSearch);
-    if ("error" in result) return json({ error: (result as any).error }, 500);
+    if ("error" in result) return json({ error: (result as any).error, code: "UPSTREAM_UNAVAILABLE", retryable: true }, 502);
     return json(result);
   }
 

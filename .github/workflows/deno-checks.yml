@@ -19,7 +19,7 @@ jobs:
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
-      - name: Type-check search service and route
-        run: deno check src/services/ytmusic.ts src/routes/search.ts src/routes/search.test.ts
-      - name: Run search route tests
-        run: deno test src/routes/search.test.ts
+      - name: Type-check API services and routes
+        run: deno check src/helpers/upstream.ts src/services/ytmusic.ts src/services/youtube-search.ts src/services/discovery.ts src/routes/search.ts src/routes/discover.ts src/routes/search.test.ts src/services/discovery.test.ts
+      - name: Run API regression tests
+        run: deno test src/routes/search.test.ts src/services/discovery.test.ts
