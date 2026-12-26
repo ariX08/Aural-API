@@ -4,6 +4,7 @@
  */
 
 import { parseSearchResults, parseSuggestions, parseMusicItem, parseTwoRowItem } from "./ytmusic-parser.ts";
+import { fetchUpstreamText, UpstreamServiceError } from "../helpers/upstream.ts";
 
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
@@ -18,6 +19,10 @@ export class YTMusic {
       utcOffsetMinutes: 0,
     },
   };
+  private responseCache = new Map<string, { value: any; freshUntil: number; staleUntil: number }>();
+  private inFlightRequests = new Map<string, Promise<any>>();
+  private activeRequests = 0;
+  private requestWaiters: Array<() => void> = [];
 
   // ─── Search ───────────────────────────────────────────────
 
@@ -156,11 +161,11 @@ export class YTMusic {
   }
 
   async getArtistSummary(artistId: string, country = "US") {
-    const url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false";
-    const body = { browseId: artistId, context: { client: { ...this.context.client, gl: country } } };
-
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const data = await response.json();
+    const data = await this.makeRequestWithContext(
+      "browse",
+      { browseId: artistId },
+      { client: { ...this.context.client, gl: country } },
+    );
 
     const header = data?.header?.musicImmersiveHeaderRenderer || data?.header?.musicVisualHeaderRenderer;
     const contents = data?.contents?.singleColumnBrowseResultsRenderer?.tabs?.[0]?.tabRenderer?.content?.sectionListRenderer?.contents || [];
@@ -300,11 +305,11 @@ export class YTMusic {
   }
 
   async getRelated(videoId: string) {
-    const url = `https://www.youtube.com/youtubei/v1/next?key=${this.apiKey}`;
-    const body = { videoId, context: { client: { clientName: "WEB", clientVersion: "2.20251013.01.00" } } };
-
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const data = await response.json();
+    const data = await this.makeRequestWithContext(
+      "next",
+      { videoId },
+      { client: { clientName: "WEB", clientVersion: "2.20251013.01.00", hl: "en", gl: "US" } },
+    );
 
     const secondaryResults = data?.contents?.twoColumnWatchNextResults?.secondaryResults?.secondaryResults?.results || [];
     const results: any[] = [];
@@ -351,19 +356,54 @@ export class YTMusic {
   // ─── Private: HTTP ────────────────────────────────────────
 
   private async makeRequest(endpoint: string, params: any) {
-    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
-    const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ context: this.context, ...params }) });
-    return response.json();
+    return this.requestJson(endpoint, params, this.context);
   }
 
   private async makeRequestWithContext(endpoint: string, params: any, context: any) {
-    const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}`;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12_000);
+    return this.requestJson(endpoint, params, context);
+  }
 
-    let response: Response;
+  private getCachePolicy(endpoint: string, params: any): { ttlMs: number; staleMs: number } {
+    if (endpoint === "search") return { ttlMs: 45_000, staleMs: 5 * 60_000 };
+    if (endpoint === "music/get_search_suggestions") return { ttlMs: 20_000, staleMs: 90_000 };
+    if (endpoint === "player") return { ttlMs: 10 * 60_000, staleMs: 30 * 60_000 };
+    if (endpoint === "browse") {
+      return params?.browseId === "FEmusic_charts"
+        ? { ttlMs: 8 * 60_000, staleMs: 45 * 60_000 }
+        : { ttlMs: 4 * 60_000, staleMs: 30 * 60_000 };
+    }
+    return { ttlMs: 0, staleMs: 0 };
+  }
+
+  private async withRequestSlot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.activeRequests >= 4) {
+      await new Promise<void>((resolve) => this.requestWaiters.push(resolve));
+    } else {
+      this.activeRequests += 1;
+    }
+
     try {
-      response = await fetch(url, {
+      return await run();
+    } finally {
+      const next = this.requestWaiters.shift();
+      if (next) next();
+      else this.activeRequests -= 1;
+    }
+  }
+
+  private async requestJson(endpoint: string, params: any, context: any): Promise<any> {
+    const policy = this.getCachePolicy(endpoint, params);
+    const key = JSON.stringify([endpoint, context, params]);
+    const now = Date.now();
+    const cached = this.responseCache.get(key);
+    if (cached && now < cached.freshUntil) return cached.value;
+
+    const inFlight = this.inFlightRequests.get(key);
+    if (inFlight) return inFlight;
+
+    const request = this.withRequestSlot(async () => {
+      const url = `${this.baseURL}/${endpoint}?key=${this.apiKey}&prettyPrint=false`;
+      const result = await fetchUpstreamText(url, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -373,36 +413,59 @@ export class YTMusic {
           "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
         },
         body: JSON.stringify({ context, ...params }),
-        signal: controller.signal,
-      });
-    } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      throw new Error(`YouTube Music request failed before a response (${reason})`);
-    } finally {
-      clearTimeout(timeout);
-    }
+      }, { provider: "YouTube Music", timeoutMs: 9_500, retries: 1 });
 
-    const contentType = response.headers.get("content-type") || "unknown";
-    const body = await response.text();
-    if (!response.ok) {
-      throw new Error(`YouTube Music returned HTTP ${response.status} (${contentType}): ${body.slice(0, 240)}`);
-    }
+      let data: any;
+      try {
+        data = JSON.parse(result.body);
+      } catch (cause) {
+        throw new UpstreamServiceError(
+          "YouTube Music",
+          `YouTube Music returned invalid JSON (${result.contentType})`,
+          result.status,
+          cause,
+        );
+      }
+      if (!data || typeof data !== "object" || Array.isArray(data)) {
+        throw new UpstreamServiceError("YouTube Music", "YouTube Music returned an unexpected response shape", result.status);
+      }
+      if (data.error) {
+        const upstreamCode = data.error.code ?? "unknown";
+        const upstreamMessage = data.error.message ?? "provider error";
+        throw new UpstreamServiceError(
+          "YouTube Music",
+          `YouTube Music API error ${upstreamCode}: ${String(upstreamMessage).slice(0, 160)}`,
+          result.status,
+        );
+      }
+      return data;
+    });
 
-    let data: any;
+    this.inFlightRequests.set(key, request);
     try {
-      data = JSON.parse(body);
-    } catch {
-      throw new Error(`YouTube Music returned a non-JSON response (${contentType})`);
+      const value = await request;
+      if (policy.ttlMs > 0) {
+        this.responseCache.set(key, {
+          value,
+          freshUntil: Date.now() + policy.ttlMs,
+          staleUntil: Date.now() + policy.ttlMs + policy.staleMs,
+        });
+        while (this.responseCache.size > 240) {
+          const oldest = this.responseCache.keys().next().value;
+          if (typeof oldest !== "string") break;
+          this.responseCache.delete(oldest);
+        }
+      }
+      return value;
+    } catch (error) {
+      if (cached && Date.now() < cached.staleUntil) {
+        console.warn("[Aural API] serving stale YouTube Music response", endpoint);
+        return cached.value;
+      }
+      throw error;
+    } finally {
+      if (this.inFlightRequests.get(key) === request) this.inFlightRequests.delete(key);
     }
-    if (!data || typeof data !== "object" || Array.isArray(data)) {
-      throw new Error("YouTube Music returned an unexpected response shape");
-    }
-    if (data.error) {
-      const upstreamCode = data.error.code ?? "unknown";
-      const upstreamMessage = data.error.message ?? "provider error";
-      throw new Error(`YouTube Music API error ${upstreamCode}: ${String(upstreamMessage).slice(0, 180)}`);
-    }
-    return data;
   }
 
   // ─── Private: Filters ─────────────────────────────────────
