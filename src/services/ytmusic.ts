@@ -7,8 +7,7 @@ import { parseSearchResults, parseSuggestions, parseMusicItem, parseTwoRowItem }
 
 export class YTMusic {
   private baseURL = "https://music.youtube.com/youtubei/v1";
-  // Keep in sync with ytmusicapi's current unauthenticated WEB_REMIX client.
-  private apiKey = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30";
+  // Unauthenticated WEB_REMIX requests use alt=json without an API key.
   private context = {
     client: {
       hl: "en",
@@ -408,7 +407,6 @@ export class YTMusic {
   private async makeRequestWithContext(endpoint: string, params: any, context: any) {
     const url = new URL(`${this.baseURL}/${endpoint}`);
     url.searchParams.set("alt", "json");
-    url.searchParams.set("key", this.apiKey);
 
     const visitorId = await this.getVisitorId();
     const headers: Record<string, string> = {
